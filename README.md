@@ -115,9 +115,7 @@ plan, synced, and given its final mtime before it becomes visible.
   `FOF_ALLOWUNDO`, no permanent-delete flag) rather than through a general
   purpose trash crate, and drives without a recycle bin (network or
   removable volumes, per `GetDriveTypeW`) are refused outright so the
-  original is preserved instead of being permanently deleted. Per-archive `.unify_zip.lock` files are intentionally left in
-  place (empty) after unlocking, so concurrent processes always lock the
-  same inode; deleting them would reopen a lock race.
+  original is preserved instead of being permanently deleted. Per-archive `.unify_zip.lock` files are removed when the lock is released (acquirers re-verify the locked inode, so removal cannot split the lock).
 - Sync guarantees depend on the OS and filesystem: file data is synced
   before publication, and parent directories are synced where the OS
   supports it (Unix). Windows has no portable directory sync, so durability

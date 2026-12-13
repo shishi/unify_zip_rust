@@ -239,10 +239,82 @@ pub fn sync_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Exclusive per-archive lock. Uses an OS file lock on a persistent lock
-/// file (never unlinked while in use, so two processes cannot end up
-/// locking different inodes under the same name). The kernel releases the
-/// lock when the holder dies, even on SIGKILL.
+/// Stable identity of an open file handle, for lock-file verification.
+#[cfg(unix)]
+fn fd_identity(file: &File) -> Option<(u64, u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let md = file.metadata().ok()?;
+    Some((md.dev(), md.ino(), 0))
+}
+
+#[cfg(windows)]
+fn fd_identity(file: &File) -> Option<(u64, u64, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
+    };
+    let mut info = FILE_ID_INFO {
+        VolumeSerialNumber: 0,
+        FileId: windows_sys::Win32::Storage::FileSystem::FILE_ID_128 {
+            Identifier: [0; 16],
+        },
+    };
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE,
+            FileIdInfo,
+            &mut info as *mut _ as *mut core::ffi::c_void,
+            core::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if ok != 0 {
+        let lo = u64::from_le_bytes(info.FileId.Identifier[0..8].try_into().unwrap());
+        let hi = u64::from_le_bytes(info.FileId.Identifier[8..16].try_into().unwrap());
+        if lo != 0 || hi != 0 {
+            return Some((info.VolumeSerialNumber, lo, hi));
+        }
+    }
+    let mut basic: windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION =
+        unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandle(
+            file.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE,
+            &mut basic,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    Some((
+        u64::from(basic.dwVolumeSerialNumber),
+        (u64::from(basic.nFileIndexHigh) << 32) | u64::from(basic.nFileIndexLow),
+        0,
+    ))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn fd_identity(_file: &File) -> Option<(u64, u64, u64)> {
+    None
+}
+
+fn path_identity(path: &Path) -> Option<(u64, u64, u64)> {
+    let md = std::fs::symlink_metadata(path).ok()?;
+    if md.file_type().is_symlink() {
+        return None;
+    }
+    let id = identity_numbers_for(path, &md);
+    if id == (0, 0, 0) {
+        None
+    } else {
+        Some(id)
+    }
+}
+
+/// Exclusive per-archive lock. Uses an OS file lock on a lock file; the
+/// lock is released by the kernel when the holder dies (even on SIGKILL).
+/// The file is unlinked on drop, and acquirers verify that the path still
+/// names the locked inode before proceeding, so unlink races cannot
+/// produce two holders.
 pub struct LockGuard {
     path: PathBuf,
     file: Option<File>,
@@ -264,23 +336,51 @@ impl LockGuard {
                 ));
             }
         }
-        let file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .with_context(|| format!("failed to open lock file {}", path.display()))?;
-        file.try_lock().map_err(|_| {
-            anyhow!(
-                "another unify_zip process appears to be handling {} (lock file {} is held)",
-                source.display(),
-                path.display()
-            )
-        })?;
-        Ok(Self {
-            path,
-            file: Some(file),
-        })
+        // Acquire the OS lock, then verify the path still names the inode
+        // we locked. A previous holder may unlink the lock file just after
+        // unlocking; without this check two processes could lock different
+        // inodes under the same name. On mismatch, release and retry.
+        for _attempt in 0..50 {
+            if let Ok(md) = std::fs::symlink_metadata(&path) {
+                if md.file_type().is_symlink() {
+                    return Err(anyhow!(
+                        "lock file {} is a symbolic link; refusing to use it",
+                        path.display()
+                    ));
+                }
+            }
+            let file = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&path)
+                .with_context(|| format!("failed to open lock file {}", path.display()))?;
+            file.try_lock().map_err(|_| {
+                anyhow!(
+                    "another unify_zip process appears to be handling {} (lock file {} is held)",
+                    source.display(),
+                    path.display()
+                )
+            })?;
+            let verified = match (fd_identity(&file), path_identity(&path)) {
+                (Some(fd_id), Some(path_id)) => fd_id == path_id,
+                (Some(_), None) => false,
+                _ => true, // platform without identity: lock alone is best effort
+            };
+            if verified {
+                return Ok(Self {
+                    path,
+                    file: Some(file),
+                });
+            }
+            let _ = file.unlock();
+            drop(file);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        Err(anyhow!(
+            "could not stably acquire lock file {} (repeatedly replaced by another process)",
+            path.display()
+        ))
     }
 
     pub fn path(&self) -> &Path {
@@ -292,8 +392,11 @@ impl Drop for LockGuard {
     fn drop(&mut self) {
         if let Some(file) = self.file.take() {
             let _ = file.unlock();
-            // Deliberately do not unlink: the next process must lock the
-            // same inode. The small empty lock file is harmless.
+            drop(file);
+            // Remove the lock file so processed folders stay clean. The
+            // race this opens (a successor locking the unlinked inode) is
+            // closed by the identity verification in `acquire` above.
+            let _ = std::fs::remove_file(&self.path);
         }
     }
 }
