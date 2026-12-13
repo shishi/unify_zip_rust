@@ -139,18 +139,26 @@ fn valid_output_stem(stem: &str) -> Result<()> {
 }
 
 fn has_symlink_ancestor(path: &Path) -> bool {
-    // Check every existing ancestor (excluding the file itself, which the
-    // caller already classified). Relative paths walk up to `.` as well.
-    let mut current = path.parent().map(|p| {
-        if p.as_os_str().is_empty() {
-            Path::new(".").to_path_buf()
-        } else {
-            p.to_path_buf()
-        }
-    });
+    // Reject when any existing ancestor component is a symlink (or junction),
+    // excluding the file itself (the caller already classified it).
+    // macOS system firmlinks (/var -> /private/var, /tmp -> /private/tmp)
+    // are the one allowance: their canonical target is exactly
+    // `/private` + the given absolute path, which is how macOS exposes its
+    // real filesystem roots and temp directories.
+    let mut current = Some(dir_of(path).to_path_buf());
     while let Some(dir) = current {
-        if let Ok(md) = std::fs::symlink_metadata(&dir) {
-            if md.file_type().is_symlink() {
+        if std::fs::symlink_metadata(&dir)
+            .map(|md| md.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            let is_system_firmlink = cfg!(target_os = "macos")
+                && dir.is_absolute()
+                && std::fs::canonicalize(&dir)
+                    .map(|canon| {
+                        canon == Path::new("/private").join(dir.strip_prefix("/").unwrap_or(&dir))
+                    })
+                    .unwrap_or(false);
+            if !is_system_firmlink {
                 return true;
             }
         }
@@ -162,11 +170,6 @@ fn has_symlink_ancestor(path: &Path) -> bool {
             }
         });
         if current.as_deref() == Some(Path::new(".")) {
-            if let Ok(md) = std::fs::symlink_metadata(".") {
-                if md.file_type().is_symlink() {
-                    return true;
-                }
-            }
             break;
         }
     }

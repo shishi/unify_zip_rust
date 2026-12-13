@@ -1001,6 +1001,35 @@ fn t22b_second_process_cannot_discard_live_journal() {
     assert!(!temp.exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn t03b_symlink_ancestor_rules() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new().unwrap();
+    let real = dir.path().join("real");
+    let sub = real.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    write_zip(&real.join("book.zip"), &[("a.txt", b"hi".as_slice())]);
+    write_zip(&sub.join("book2.zip"), &[("a.txt", b"hi".as_slice())]);
+    // Planted alias directly to the archive's directory: path suffix is
+    // dropped by resolution -> rejected, file untouched.
+    let alias = dir.path().join("alias");
+    symlink(&real, &alias).unwrap();
+    let sha = hash_file(&alias.join("book.zip")).unwrap();
+    let s = process(std::slice::from_ref(&alias.join("book.zip")), "");
+    assert_eq!(s.failed, 1, "{:?}", s.results);
+    assert_eq!(hash_file(&real.join("book.zip")).unwrap(), sha);
+    // Any other symlinked ancestor (even suffix-preserving) is rejected
+    // on this platform; macOS /var firmlinks are the sole exemption.
+    let linkdir = dir.path().join("linkdir");
+    symlink(&real, &linkdir).unwrap();
+    let s = process(
+        std::slice::from_ref(&linkdir.join("sub/book2.zip")),
+        "RemovesRedundantFolder=0\n",
+    );
+    assert_eq!(s.failed, 1, "{:?}", s.results);
+}
+
 // ---------- T23 ----------
 #[test]
 fn t23_dry_run_changes_nothing() {
