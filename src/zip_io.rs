@@ -275,11 +275,8 @@ fn decode_cp437(raw: &[u8]) -> String {
         .collect()
 }
 
-/// Decode an entry name per spec 4.1: a verifiable Unicode Path extra field
-/// (CRC checked) wins; otherwise the UTF-8 flag decides between strict UTF-8
-/// and CP437. Unflagged names that happen to be valid UTF-8 keep that reading
-/// (the previous Rust implementation's behaviour). Backslashes are normalized
-/// to `/` separators.
+/// Prefer a CRC-verified Unicode Path field. Otherwise the UTF-8 flag
+/// selects strict UTF-8 or CP437. Normalize path separators to `/`.
 fn decode_name(raw: &[u8], flags: u16, extra: &[u8]) -> Result<String> {
     let utf8_flag = flags & 0x800 != 0;
     // A name declaring UTF-8 must actually be UTF-8, even when a Unicode

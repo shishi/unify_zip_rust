@@ -1,265 +1,194 @@
 # UnifyZip
 
-ZIP-only archive normalization tool written in Rust. It scans ZIP archives,
-filters entries with case-insensitive full-path regular expressions, removes
-a redundant wrapper folder hierarchy, and rewrites each archive atomically
-with deterministic bytes. Other archive formats (RAR, 7-Zip, tar, LZH) are
-treated as ordinary files: they are never opened inside an input ZIP and
-never processed as inputs.
+UnifyZip filters files inside ZIP archives, removes shared parent folders,
+and replaces each ZIP in its original directory. It treats nested archives
+as ordinary files.
+
+**Preview the changes first.** The [default settings](unify_zip.ini)
+exclude TXT, INI, and other files. After conversion, UnifyZip asks the
+operating system to move the original ZIP to the trash. With
+`UsesRecycleBin=0`, it deletes the original permanently.
 
 ## Usage
 
-```bash
-unify_zip [OPTIONS] <INPUTS>...
+`unify_zip [OPTIONS] <INPUTS>...` accepts ZIP files and directories.
 
+```bash
+unify_zip -n archive.zip
 unify_zip archive.zip
-unify_zip -n archive.zip            # dry-run: print the plan, change nothing
-unify_zip -c custom.ini dir/        # explicit config file
-unify_zip -v dir/                   # verbose logging
+unify_zip -c custom.ini dir/
+unify_zip -v dir/
 ```
 
-- Inputs may be ZIP files (extension `.zip`, ASCII case-insensitive) or
-  directories. Directory inputs are scanned recursively only when
-  `SearchSubfolders=1`.
-- Non-ZIP files found while scanning a directory are ignored. Explicitly
-  named non-ZIP files, missing paths, and symlinks are errors. The same
-  real file is processed once even if it is named several times.
-- `--help` and `--version` never touch files. The version comes from
-  `Cargo.toml`, not from a hard-coded string.
-- Without `-c`, the configuration is `unify_zip.ini` next to the executable;
-  when that file does not exist, the built-in defaults (identical to the
-  shipped `unify_zip.ini`) are used. An explicit `-c` file must exist and
-  parse strictly: invalid values abort before any archive is touched.
+- `-n`, `--dry-run` previews exclusions and their reasons, file counts,
+  path and metadata changes, compression, and the planned output name.
+  It reads metadata without decompressing files, creating temporary files,
+  or running recovery. It cannot verify contents or tell whether the ZIP
+  already matches the proposed output.
+- `-c`, `--config` selects a [configuration file](#configuration).
+- `-v`, `--verbose` sets the default log level to debug. `RUST_LOG` takes precedence.
+- `--help` and `--version` exit before loading the configuration.
 
-Exit codes: `0` when every archive converted or was skipped (already
-normalized, protected, or empty after filtering), `1` when at least one
-input failed or the configuration is invalid, `2` for command-line syntax
-errors (clap).
+Directory scans include subfolders by default. Set `SearchSubfolders=0`
+to scan only the specified directories. UnifyZip recognizes the `.zip`
+extension regardless of case and processes each canonical path once.
+Scans skip symlinks and other file formats. Explicit symlinks, non-ZIP
+files, and missing inputs cause errors. A normal run can recover a missing
+archive if its journal is present. A dry run cannot.
+
+UnifyZip exits with `0` if no input failed, including when it skips all
+archives. It exits with `1` for an invalid configuration or any failed
+input and `2` for command-line syntax errors.
 
 ## Processing rules
 
-For each ZIP archive, in order:
+1. UnifyZip converts backslashes to `/` in entry names. A valid Unicode
+   Path extra field with a matching CRC takes precedence. Otherwise,
+   UnifyZip reads names marked as UTF-8 as UTF-8 and all other names as
+   CP437, even if the bytes also form valid UTF-8. It does not detect
+   CP932. Invalid names marked as UTF-8 always fail validation.
+2. Before filtering, UnifyZip rejects symlinks, special entries, absolute
+   and drive-letter paths, control characters, and empty, `.`, or `..`
+   path components. It rejects duplicate names and file/folder conflicts.
+   It also checks for collisions after folding case and trimming trailing
+   dots and spaces in each component.
+3. `RemarkableFile` protects the original ZIP before filtering.
+   `WarningLevel=1` skips the archive if all regular files match.
+   Level `2` skips it if any file matches. If the planned output meets
+   the same condition, UnifyZip warns and continues.
+4. `ExcludeFile` takes precedence over `AppendFile`. If no regular files
+   remain, UnifyZip leaves the original ZIP unchanged. It never decompresses
+   excluded files. Kept files must use Stored or Deflate compression and
+   must be unencrypted.
+5. UnifyZip adds missing parent folders and, by default, drops folders
+   with no kept files. `DeletesEmptyFolder=0` retains explicit empty
+   folders. Modes `1` and `2` of `RemovesRedundantFolder` strip the longest
+   parent path shared by kept files and retained empty folders. Mode `2`
+   also names the ZIP after the outermost folder it removes. Otherwise,
+   the output keeps the original base name and uses the extension `.zip`.
+6. UnifyZip treats DOS timestamps as UTC. Invalid timestamps on kept files
+   or retained folders fail conversion. The ZIP's modification time is
+   the latest output file time. In folder time mode `2`, folders without
+   files follow mode `0`. Mode `0` keeps explicit folder times and gives
+   generated folders the newest descendant file time, or the newest
+   descendant empty folder time if there are no files.
+7. UnifyZip sorts entries by the UTF-8 bytes of their output names,
+   stores directories without compression, and uses ZIP64 for large
+   archives. It discards input comments and arbitrary extra fields.
 
-1. Validate entry names and kinds. Absolute paths, drive/UNC paths, `.`/`..`
-   components, NUL/control characters, empty components, duplicate names,
-   file/directory collisions, symlinks and other special entries fail the
-   whole archive and leave it untouched. Names are handled as `/`-separated
-   UTF-8 strings: backslash separators are normalized to `/`, a valid
-   Unicode Path extra field (CRC-checked) wins, UTF-8 names require valid
-   UTF-8, other names decode as CP437. No CP932 guessing and no lossy
-   conversion.
-2. Remarkable-file protection: with `WarningLevel=1`, an archive whose
-   regular files all match `RemarkableFile` is left completely unchanged;
-   with `WarningLevel=2`, a single match protects it. Matching entries in
-   the converted output are reported, never acted on.
-3. Filter regular files: `keep = !ExcludeFile && (AppendFile empty ||
-   AppendFile matches)`. If no file remains, or the archive had no regular
-   files, the archive is left unchanged (no empty ZIP is generated). An
-   encrypted file that would be kept fails the archive; an encrypted or
-   CRC-broken *excluded* file is simply not read.
-4. Directories: explicit directory entries are kept, all ancestors of kept
-   files are synthesized, and with `DeletesEmptyFolder=1` directories that
-   hold no kept file are dropped (with `0` they are retained). With
-   `RemovesRedundantFolder=1` or `2`, the longest common parent path
-   (component-wise, including the parents of retained empty folders) is
-   stripped; mode `2` also names the output ZIP after the top stripped
-   folder. Mode `0` never changes the hierarchy.
-5. Timestamps are DOS timestamps with a fixed UTC convention (the host time
-   zone never matters): file and folder times follow `FileTimeMode` /
-   `FolderTimeMode` (preserve, fixed value, or newest descendant file), the
-   empty-folder rules, and the ZIP file's own external mtime is set to the
-   newest kept file's normalized time.
-6. Attributes are DOS bits: `-1` preserves the stored external attributes
-   and creator system; a value combines read-only (1), hidden (2), system
-   (4) and archive (32), with the directory bit (16) derived from the entry
-   kind. Specified attributes are written with DOS as the creator system on
-   every host.
-7. Output entries sort by the UTF-8 bytes of their output names (no natural
-   sort). Compression: level `0` stores, `-1` deflates at level 6, `1..9`
-   deflate at that level; directories are always stored and empty. ZIP64 is
-   used when sizes, offsets, or entry counts require it.
+## Replacement and recovery
 
-Regular expressions use Rust `regex` syntax with case-insensitive,
-whole-path matching (`\A(?:pattern)\z`). Patterns are not Boost.Regex:
-syntax Rust does not support is a configuration error. Windows-ambiguous
-output names (differing only in case, trailing dots, or trailing spaces)
-fail instead of overwriting anything. Output name collisions with other
-existing files resolve to the smallest free `name_1.zip`, `name_2.zip`, …
-suffix, reserved atomically at commit time.
+UnifyZip streams file contents into a temporary ZIP in the source
+directory. It checks entry names, types, timestamps, attributes,
+compression, sizes, CRC32 values, and SHA-256 hashes before publishing
+the result. The filesystem must support hard links.
 
-## Safety and recovery
+With `PreCheck=1`, UnifyZip still builds and verifies the temporary ZIP.
+If the bytes and desired name match the original, it updates only the
+modification time when needed (`metadata-updated`). If the time also
+matches within filesystem precision, it leaves the ZIP alone
+(`already-normalized`). A different desired name still triggers replacement.
 
-Files are streamed entry by entry with fixed-size buffers; entry data is
-never held whole in memory and nothing is extracted to a temporary folder.
-The replacement ZIP is built in the archive's own directory under a
-non-`.zip` temporary name, fully decoded and compared (names, kinds,
-timestamps, attributes, compression, sizes, CRC32, SHA-256) against the
-plan, synced, and given its final mtime before it becomes visible.
+If another file occupies the output name, UnifyZip tries numbered names
+in order, from `name_1.zip` through `name_9999.zip`. It checks availability
+again when writing. For a same-name replacement, UnifyZip moves the
+original to a backup first. The original path can briefly be absent.
 
-- Different output name: the verified ZIP is published with a no-replace
-  atomic operation, and only then is the original disposed of.
-- Same output name: the original is renamed to a backup first, the verified
-  ZIP is published, and the backup is disposed of last. A small journal
-  file (`<name>.unify_zip.journal`, fsynced at each step) plus a per-archive
-  lock file make every intermediate state recoverable: on the next run the
-  transaction is completed or rolled back from the recorded hashes. If the
-  state is ambiguous, nothing is deleted and the preserved paths are
-  reported. A backup needed for recovery is never removed by cleanup code.
-- `UsesRecycleBin=1` sends disposed originals to the OS trash/recycle bin.
-  If the trash is unavailable the operation fails and keeps both archives;
-  it never falls back to permanent deletion. `UsesRecycleBin=0` deletes.
-  Disposal is only accepted when the file is actually gone afterwards, so a
-  recycle operation that silently aborts (reported as success by some
-  platform APIs) is detected and treated as a failure. On Windows the
-  recycle operation is issued directly (`SHFileOperationW` with
-  `FOF_ALLOWUNDO`, no permanent-delete flag) rather than through a general
-  purpose trash crate, and drives without a recycle bin (network or
-  removable volumes, per `GetDriveTypeW`) are refused outright so the
-  original is preserved instead of being permanently deleted. Per-archive `.unify_zip.lock` files are removed when the lock is released (acquirers re-verify the locked inode, so removal cannot split the lock).
-- Sync guarantees depend on the OS and filesystem: file data is synced
-  before publication, and parent directories are synced where the OS
-  supports it (Unix). Windows has no portable directory sync, so durability
-  against sudden power loss there rests on the filesystem journal. A
-  network filesystem may weaken atomic rename/link guarantees further.
+UnifyZip checks the published ZIP before disposing of the original.
+On Windows, recycling requires a fixed drive. Whether you can restore
+the original depends on the Windows Recycle Bin settings and capacity.
+If recycling reports a failure, UnifyZip stops processing that ZIP
+without retrying as a permanent deletion.
+The new ZIP and the original or backup may both remain.
 
-External process interference cannot be fully prevented; the lock file
-excludes concurrent UnifyZip runs on the same archive, and the source
-identity (device, inode, length, mtime) is re-verified immediately before
-commit.
+After an interruption, leave the backup and `<archive>.unify_zip.journal`
+in place. Run UnifyZip again on the original path or its directory
+without `--dry-run`. It uses the journal to finish or roll back the
+operation. If it cannot determine which files belong to the operation,
+it reports an error.
 
-## Already-normalized check (PreCheck)
-
-With `PreCheck=1`, a fully built and verified candidate is compared byte
-for byte with the source. Only when the bytes, the planned output name, and
-the external mtime already match is the archive reported
-`AlreadyNormalized` and left alone (no replacement, no trash). Identical
-bytes with a different planned name are still renamed; identical bytes with
-only a wrong mtime get an mtime-only update (`MetadataUpdated`). Anything
-short of byte equality reconverts. Because a canonical result may only be
-reachable by rewriting (for example when the configured compression level
-differs from the stored form), PreCheck cannot always skip the rewrite —
-that is expected and safe.
-
-## Dry-run
-
-`-n/--dry-run` performs the same discovery, metadata validation,
-protection, filtering, path, time, and attribute planning, and prints kept
-and excluded entries with reasons, generated directories, the planned
-output name (collision suffixes are re-checked at commit time), and planned
-time/attribute changes. It creates no temporary ZIP, journal, or lock, and
-changes no file, mtime, or trash state. Entry data is not read, so content
-is reported as not verified: a dry-run never claims an archive is already
-normalized.
+A per-archive lock coordinates UnifyZip writes. Avoid changing the input
+with another program during conversion. Recovery after power loss depends
+on the filesystem. UnifyZip attempts to sync parent directories on Unix
+and skips directory sync on Windows.
 
 ## Configuration
 
-`unify_zip.ini` ships with the binary and defines the 18 effective keys.
-The executable uses these same settings when no INI file is present.
-The default filter excludes TXT, INI, and other files from the output ZIP.
-Run `unify_zip -n archive.zip` to preview exclusions. To keep
-all files, clear `ExcludeFile` in the shipped INI.
+UnifyZip loads `unify_zip.ini` beside the executable. If absent, it uses
+the settings embedded from the [shipped INI](unify_zip.ini). An explicit
+`-c` file must exist. An unreadable or invalid configuration stops the
+run before processing any archives.
 
-To customize these defaults, start with a copy of the shipped INI.
-UnifyZip does not merge a partial INI with the built-in settings.
-Omitting `ExcludeFile` disables exclusions. Omitting `RemarkableFile` or
-`WarningLevel` disables archive protection. If omitted, `ShowsProgress`
-defaults to `1`, and `CompressLevel`, `FileAttribute`, and `FolderAttribute`
-each default to `-1`.
+Start with a copy of the shipped INI. To keep all files, clear
+`ExcludeFile` and leave `AppendFile` empty. A partial INI uses the
+values in the **Omitted** column for missing keys.
 
-| Key | Default | Values |
-|---|---|---|
-| `SearchSubfolders` | `1` | bool |
-| `DeletesEmptyFolder` | `1` | bool |
-| `UsesRecycleBin` | `1` | bool |
-| `RemovesRedundantFolder` | `1` | `0`, `1`, `2` |
-| `ShowsProgress` | `0` | bool |
-| `CompressLevel` | `0` | `-1`, `0..9` |
-| `AppendFile` | empty | regex or empty (empty keeps all) |
-| `ExcludeFile` | `.*\.(exe\|scr\|com\|vbs\|folder\|jar\|db\|vix\|sue\|ion\|txt\|ini\|url\|jbf\|lst\|pe4)` | regex or empty |
-| `FileTimeMode` | `0` | `0` preserve, `1` use `FileTime` |
-| `FolderTimeMode` | `2` | `0` preserve, `1` use `FolderTime`, `2` newest descendant file |
-| `FileTime` | empty | `YYYY/MM/DD HH:MM:SS`, required when `FileTimeMode=1` |
-| `FolderTime` | empty | same format, required when `FolderTimeMode=1` |
-| `FileAttribute` | `32` | `-1` or DOS bits `1, 2, 4, 32` (legacy `16` accepted, re-derived) |
-| `FolderAttribute` | `0` | same |
-| `RemarkableFile` | `.*\.(zip\|lzh\|rar\|7z)` | regex or empty (empty disables protection) |
-| `WarningLevel` | `1` | `0` off, `1` all match, `2` any match |
-| `ExitsImmediately` | `0` | bool |
-| `PreCheck` | `1` | bool |
+| Key | Shipped | Omitted | Meaning |
+|---|---|---|---|
+| `SearchSubfolders` | `1` | `1` | Include subfolders in directory scans |
+| `UsesRecycleBin` | `1` | `1` | Request recycling of originals. `0` deletes them permanently |
+| `PreCheck` | `1` | `1` | Compare the verified ZIP with the original |
+| `DeletesEmptyFolder` | `1` | `1` | Drop folders without kept files |
+| `RemovesRedundantFolder` | `1` | `1` | `0` keep shared parents, `1` strip them, `2` also rename the ZIP |
+| `CompressLevel` | `0` | `-1` | `0` store, `-1` Deflate level 6, `1` through `9` Deflate at that level |
+| `RemarkableFile` | `.*\.(zip\|lzh\|rar\|7z)` | empty | Protection pattern. Empty disables protection |
+| `WarningLevel` | `1` | `0` | `0` off, `1` all files match, `2` any file matches |
+| `AppendFile` | empty | empty | Include matching files. Empty includes all |
+| `ExcludeFile` | `.*\.(exe\|scr\|com\|vbs\|folder\|jar\|db\|vix\|sue\|ion\|txt\|ini\|url\|jbf\|lst\|pe4)` | empty | Exclude matching files. Empty excludes none |
+| `FileTimeMode` | `0` | `0` | `0` preserve, `1` use `FileTime` |
+| `FileTime` | empty | empty | Required for `FileTimeMode=1` |
+| `FolderTimeMode` | `2` | `2` | `0` preserve, `1` use `FolderTime`, `2` newest descendant file |
+| `FolderTime` | empty | empty | Required for `FolderTimeMode=1` |
+| `FileAttribute` | `32` | `-1` | File attributes |
+| `FolderAttribute` | `0` | `-1` | Folder attributes |
+| `ShowsProgress` | `0` | `1` | Show progress. Errors and the summary remain visible at `0` |
+| `ExitsImmediately` | `0` | `0` | Skip the Enter prompt |
 
-Booleans accept `0/1`, `true/false`, `yes/no`, `on/off` (case-insensitive).
-The parser accepts any `[section]` header, `;`/`#` full-line comments, a
-UTF-8 BOM, and CRLF. `=` splits only once, so regexes may contain `=`, `#`,
-and `;`. Duplicate keys, unknown keys, malformed lines, out-of-range
-numbers, invalid dates (leap years are honored, DOS range is
-1980-01-01 00:00:00 to 2107-12-31 23:59:58, odd seconds round down), and
-invalid regexes are configuration errors with line numbers.
+An interactive run normally waits once for Enter after the summary.
+UnifyZip skips the prompt when standard input is not a terminal, when
+`CI` is set, during a dry run, or when all inputs are protected.
 
-Removed keys `PriorityClass`, `BatchDecompress`, `RecyclesIndividualFiles`,
-and `IgnoresEncryptedFiles` are still accepted in old files, ignored, and
-reported with one warning. In particular, `IgnoresEncryptedFiles=1` does
-not exclude encrypted files: a kept encrypted entry fails the archive.
+### Values and syntax
 
-`ExitsImmediately=0` waits once for Enter at the end of an interactive
-terminal run. It never waits when stdin is not a terminal, in dry-run, or
-for `--help`/`--version`. `ShowsProgress=0` suppresses per-archive progress
-but keeps errors and the final summary.
+- Use UTF-8. The parser accepts a BOM, CRLF, section headers, and
+  full-line comments starting with `;` or `#`. It splits at the first
+  `=`. Duplicate and unknown keys, malformed lines, and invalid values
+  produce errors with line numbers.
+- Key names and boolean values ignore case. Booleans accept `1` or `0`,
+  `true` or `false`, `yes` or `no`, and `on` or `off`.
+- Patterns use Rust `regex` syntax and match the entire entry path
+  case-insensitively. Patterns can contain `=`, `#`, and `;`.
+- Enter fixed times in UTC as `YYYY/MM/DD HH:MM:SS` for years 1980 through
+  2107. Odd seconds round down to the preceding even second.
+- Attribute value `-1` preserves the creator system and stored attributes
+  except for the directory bit. Other values use DOS attributes. Add
+  read-only (`1`), hidden (`2`), system (`4`), and archive (`32`) as needed.
+  UnifyZip always derives the directory bit (`16`) from the entry type.
+- UnifyZip ignores the legacy keys `PriorityClass`, `BatchDecompress`,
+  `RecyclesIndividualFiles`, and `IgnoresEncryptedFiles` with one warning.
 
-## Determinism guarantees
+## Builds and packages
 
-Given the same normalized entries (names, data, times, attributes, kinds),
-the same configuration, and the same release build (locked dependencies),
-the output ZIP bytes are identical on all five distribution targets:
-creator system and version, flags, ZIP64 use, compression backend and
-level, entry order, and comment/extra-field policy are all fixed. Input
-comments, arbitrary extra fields, input entry order, working paths, and
-execution time are not carried into the output. Byte equality with older
-Rust builds or the original C++ UnifyZip is not guaranteed.
-
-## Building
-
-Requires the pinned Rust toolchain from `rust-toolchain.toml` (1.98.0):
+Use the Rust toolchain in `rust-toolchain.toml`.
 
 ```bash
 cargo test --locked
 cargo build --release --locked
 ```
 
-## Distribution targets
+CI builds and tests `windows-x86_64-gnu`, `windows-aarch64-gnullvm`,
+`linux-x86_64-gnu`, `linux-aarch64-gnu`, and `macos-aarch64`. Linux builds
+use Ubuntu 22.04. The macOS build targets Apple silicon on macOS 11 or later.
 
-CI builds and tests five artifacts on native runners (see
-`.github/workflows/ci.yml`): `windows-x86_64-gnu` (MinGW-w64 GCC, static
-CRT, no MinGW runtime DLLs), `windows-aarch64-gnullvm` (LLVM-MinGW target
-via `rust-lld`; there is no official GCC/Binutils target for Windows
-ARM64), `linux-x86_64-gnu` and `linux-aarch64-gnu` (GCC; the GNU binaries
-require glibc 2.35 or newer, as built on Ubuntu 22.04), and `macos-aarch64`
-(Apple Clang/Xcode SDK; requires macOS 11 or newer on ARM64). Each artifact
-zip (`unify_zip-<target>.zip`) contains the single binary under its
-platform name (executable bit preserved on Unix), `unify_zip.ini`, this
-README, and the LICENSE, plus a sibling `.sha256` file. On every target the
-same fixture bytes are converted with the same smoke configuration; an
-aggregating job requires all five output hashes to be identical.
+CI compares the SHA-256 hashes of a converted fixture across all five
+targets at compression levels `0`, `-1`, `1`, and `9`. Different builds can
+produce different ZIP bytes.
 
-## Limitations
-
-- Input and output archives are ZIP files only; encrypted entries that pass
-  the filter fail the archive (no password support).
-- Supported compression for reading is Stored and Deflate. Other methods
-  fail the archive when kept.
-- Timestamps are DOS timestamps (2-second resolution, years 1980–2107);
-  invalid stored timestamps fail affected entries instead of being replaced
-  with the current time.
-- File names declared as UTF-8 must be valid UTF-8, and undecodable-special
-  names fail rather than being lossily rewritten. CP932 names are decoded
-  as CP437 when they are not valid UTF-8; fixing such mojibake is out of
-  scope.
-- The >4 GiB entry test is prepared but marked `#[ignore]`; run it
-  explicitly with `cargo test -- --ignored` where resources allow. ZIP64
-  behavior is covered by forced-ZIP64 and >65535-entry tests.
-- Directory sync is best-effort on Unix and unavailable on Windows (see
-  Safety above).
+Each `unify_zip-<target>.zip` contains the executable, `unify_zip.ini`,
+`README.md`, `LICENSE`, and `fixture-output.sha256`. The separate
+`unify_zip-<target>.sha256` file covers the package itself.
 
 ## License
 
-MIT. See `LICENSE`. This implementation was written from the behavior of
-the original UnifyZip (C++) as a reference; no original code is included.
+[MIT](LICENSE). This Rust implementation uses the original C++ UnifyZip
+as a behavioral reference.

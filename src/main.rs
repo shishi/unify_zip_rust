@@ -9,7 +9,7 @@ use unify_zip::processor::ArchiveProcessor;
 #[derive(Parser, Debug)]
 #[command(name = "unify_zip")]
 #[command(
-    about = "ZIP-only archive normalization: filters entries, removes redundant wrapper folders, and rewrites archives atomically"
+    about = "ZIP-only archive normalization: filters entries, removes redundant wrapper folders, and rewrites ZIP files"
 )]
 #[command(version)]
 struct Args {

@@ -619,9 +619,8 @@ impl Journal {
     }
 }
 
-/// Windows recycle-bin disposal via SHFileOperationW with FOF_ALLOWUNDO
-/// (never permanent deletion): the operation must complete un-aborted and
-/// the file must actually be gone afterwards.
+/// Request recycling through the Windows shell. FOF_ALLOWUNDO alone
+/// does not guarantee that the shell can restore the file.
 #[cfg(windows)]
 fn recycle_windows(path: &Path) -> Result<()> {
     use windows_sys::Win32::UI::Shell::{
@@ -655,9 +654,6 @@ fn recycle_windows(path: &Path) -> Result<()> {
     // Lossless wide conversion: lone surrogates in NTFS names must not be
     // replaced with U+FFFD (that could name a different file).
     use std::os::windows::ffi::OsStrExt;
-    // Recycle-bin availability pre-checks: the user's NoRecycleFiles
-    // policy, and the per-volume bin capacity (MaxSize). The shell would
-    // otherwise permanently delete oversized items while reporting success.
     {
         use windows_sys::Win32::System::Registry::{
             RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD,
@@ -695,10 +691,7 @@ fn recycle_windows(path: &Path) -> Result<()> {
             ));
         }
         if let Ok(md) = std::fs::metadata(path) {
-            // SHQueryRecycleBin reports current bin usage; capacity itself
-            // is per-volume policy. As a conservative guard, refuse when
-            // the file alone exceeds 500 MiB and a configured MaxSize
-            // (legacy global key) is smaller than the file.
+            // The legacy MaxSize setting cannot establish the per-volume limit.
             if let Some(max_mb) = read_dword(
                 r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket",
                 "MaxSize",

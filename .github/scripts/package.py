@@ -4,8 +4,8 @@
 Usage:
   package.py verify <binary> <kind>   kind: pe-x86_64 | pe-aarch64 |
         elf-x86_64 | elf-aarch64 | macho-aarch64
-  package.py pack <binary> <artifact-id> <out-zip> <fixture-sha-file>
-        <files...>  (files are added by basename)
+  package.py pack <binary> <artifact-id> <out-zip> <files...>
+        Include the binary in the file list. Each file is stored by basename.
 """
 import os
 import stat
