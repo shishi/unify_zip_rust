@@ -404,8 +404,8 @@ mod tests {
         assert_eq!(d.exits_immediately, from_ini.exits_immediately);
         assert_eq!(d.pre_check, from_ini.pre_check);
         assert!(d.append_file.is_none() && from_ini.append_file.is_none());
-        assert!(d.exclude_file.is_none() && from_ini.exclude_file.is_none());
-        assert!(d.remarkable_file.is_none() && from_ini.remarkable_file.is_none());
+        assert!(d.exclude_file.is_some() && from_ini.exclude_file.is_some());
+        assert!(d.remarkable_file.is_some() && from_ini.remarkable_file.is_some());
         // The shipped file must be identical: embed check is by construction,
         // and create_default must reproduce it byte for byte.
         let tmp = NamedTempFile::new().unwrap();

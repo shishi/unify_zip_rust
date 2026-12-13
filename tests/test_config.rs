@@ -84,18 +84,33 @@ fn test_default_config() {
     assert!(config.deletes_empty_folder);
     assert!(config.uses_recycle_bin);
     assert_eq!(config.removes_redundant_folder, 1);
-    assert!(config.shows_progress);
-    assert_eq!(config.compress_level, -1);
+    assert!(!config.shows_progress);
+    assert_eq!(config.compress_level, 0);
     assert_eq!(config.file_time_mode, 0);
     assert_eq!(config.folder_time_mode, 2);
-    assert_eq!(config.file_attribute, -1);
-    assert_eq!(config.folder_attribute, -1);
-    assert_eq!(config.warning_level, 0);
+    assert_eq!(config.file_attribute, 32);
+    assert_eq!(config.folder_attribute, 0);
+    assert_eq!(config.warning_level, 1);
     assert!(!config.exits_immediately);
     assert!(config.pre_check);
     assert!(config.append_file.is_none());
-    assert!(config.exclude_file.is_none());
-    assert!(config.remarkable_file.is_none());
+    for ext in [
+        "exe", "scr", "com", "vbs", "folder", "jar", "db", "vix", "sue", "ion", "TXT", "ini",
+        "url", "jbf", "lst", "pe4",
+    ] {
+        assert!(
+            config.should_exclude_file(&format!("dir/file.{ext}")),
+            "{ext}"
+        );
+    }
+    assert!(!config.should_exclude_file("dir/file.txt.jpg"));
+    for ext in ["ZIP", "lzh", "rar", "7z"] {
+        assert!(
+            config.is_remarkable_file(&format!("dir/file.{ext}")),
+            "{ext}"
+        );
+    }
+    assert!(!config.is_remarkable_file("dir/file.txt"));
 }
 
 #[test]
@@ -106,7 +121,7 @@ fn test_nonexistent_config_file() {
     // ...while the optional-default variant falls back to built-in defaults.
     let config = Config::load_or_default(nonexistent_path).unwrap();
     assert!(config.search_subfolders);
-    assert_eq!(config.compress_level, -1);
+    assert_eq!(config.compress_level, 0);
 }
 
 #[test]

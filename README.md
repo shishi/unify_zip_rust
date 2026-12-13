@@ -154,8 +154,17 @@ normalized.
 ## Configuration
 
 `unify_zip.ini` ships with the binary and defines the 18 effective keys.
-The built-in defaults are generated from that same file, so they cannot
-drift apart.
+The executable uses these same settings when no INI file is present.
+The default filter excludes TXT, INI, and other files from the output ZIP.
+Run `unify_zip -n archive.zip` to preview exclusions. To keep
+all files, clear `ExcludeFile` in the shipped INI.
+
+To customize these defaults, start with a copy of the shipped INI.
+UnifyZip does not merge a partial INI with the built-in settings.
+Omitting `ExcludeFile` disables exclusions. Omitting `RemarkableFile` or
+`WarningLevel` disables archive protection. If omitted, `ShowsProgress`
+defaults to `1`, and `CompressLevel`, `FileAttribute`, and `FolderAttribute`
+each default to `-1`.
 
 | Key | Default | Values |
 |---|---|---|
@@ -163,18 +172,18 @@ drift apart.
 | `DeletesEmptyFolder` | `1` | bool |
 | `UsesRecycleBin` | `1` | bool |
 | `RemovesRedundantFolder` | `1` | `0`, `1`, `2` |
-| `ShowsProgress` | `1` | bool |
-| `CompressLevel` | `-1` | `-1`, `0..9` |
+| `ShowsProgress` | `0` | bool |
+| `CompressLevel` | `0` | `-1`, `0..9` |
 | `AppendFile` | empty | regex or empty (empty keeps all) |
-| `ExcludeFile` | empty | regex or empty |
+| `ExcludeFile` | `.*\.(exe\|scr\|com\|vbs\|folder\|jar\|db\|vix\|sue\|ion\|txt\|ini\|url\|jbf\|lst\|pe4)` | regex or empty |
 | `FileTimeMode` | `0` | `0` preserve, `1` use `FileTime` |
 | `FolderTimeMode` | `2` | `0` preserve, `1` use `FolderTime`, `2` newest descendant file |
 | `FileTime` | empty | `YYYY/MM/DD HH:MM:SS`, required when `FileTimeMode=1` |
 | `FolderTime` | empty | same format, required when `FolderTimeMode=1` |
-| `FileAttribute` | `-1` | `-1` or DOS bits `1|2|4|32` (legacy `16` accepted, re-derived) |
-| `FolderAttribute` | `-1` | same |
-| `RemarkableFile` | empty | regex or empty (empty disables protection) |
-| `WarningLevel` | `0` | `0` off, `1` all match, `2` any match |
+| `FileAttribute` | `32` | `-1` or DOS bits `1, 2, 4, 32` (legacy `16` accepted, re-derived) |
+| `FolderAttribute` | `0` | same |
+| `RemarkableFile` | `.*\.(zip\|lzh\|rar\|7z)` | regex or empty (empty disables protection) |
+| `WarningLevel` | `1` | `0` off, `1` all match, `2` any match |
 | `ExitsImmediately` | `0` | bool |
 | `PreCheck` | `1` | bool |
 

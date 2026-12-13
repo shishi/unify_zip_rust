@@ -68,5 +68,5 @@ five native targets: `x86_64-pc-windows-gnu`, `aarch64-pc-windows-gnullvm`,
 - Deprecated keys (`PriorityClass`, `BatchDecompress`,
   `RecyclesIndividualFiles`, `IgnoresEncryptedFiles`) are accepted, warned
   about once, and ignored. They must not reappear as fields or options.
-- `unify_zip.ini` at the repository root is the distribution file; keep it
-  byte-identical to the attachment in the refactor spec.
+- `unify_zip.ini` at the repository root defines the shipped and built-in defaults.
+  Keep the README configuration table and default tests in sync with it.

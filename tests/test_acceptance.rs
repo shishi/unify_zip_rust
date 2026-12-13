@@ -261,7 +261,7 @@ fn t02b_no_config_uses_builtin_defaults() {
     let p = Path::new("/nonexistent/unify_zip.ini");
     let c = Config::load_or_default(p).unwrap();
     assert!(c.pre_check && c.search_subfolders && !c.exits_immediately);
-    assert_eq!(c.compress_level, -1);
+    assert_eq!(c.compress_level, 0);
 }
 
 // ---------- T03 ----------
