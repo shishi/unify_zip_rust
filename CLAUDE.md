@@ -1,6 +1,6 @@
 # UnifyZip development
 
-See [README.md](README.md) for CLI behavior and [unify_zip.ini](unify_zip.ini)
+See [GUIDE.md](GUIDE.md) for CLI behavior and [unify_zip.ini](unify_zip.ini)
 for the shipped settings.
 
 ## Build and checks
@@ -22,9 +22,9 @@ and linker settings for platform-specific checks.
 
 ## Invariants
 
-- `src/config.rs` embeds `unify_zip.ini`. Keep the README table and tests
-  in sync with both the shipped values and the defaults for omitted keys.
-  Keep deprecated keys out of the active settings.
+- `src/config.rs` embeds `unify_zip.ini`. Keep the [configuration table](GUIDE.md#configuration)
+  and tests in sync with both the shipped values and the defaults for
+  omitted keys. Keep deprecated keys out of the active settings.
 - `src/normalize.rs` validates entry paths before protection and filtering.
   Leave protected archives and archives with no remaining files untouched.
   Reject encrypted files that pass the filter.

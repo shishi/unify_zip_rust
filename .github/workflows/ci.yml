@@ -188,12 +188,12 @@ jobs:
           mkdir -p dist
           cp "$BIN" dist/${{ matrix.bin_name }}
           cp unify_zip.ini dist/
-          cp README.md dist/
+          cp README.md GUIDE.md dist/
           cp LICENSE dist/
           cp fixture-output.sha256 dist/
           python3 .github/scripts/package.py pack "$BIN" "${{ matrix.artifact }}" \
             "unify_zip-${{ matrix.artifact }}.zip" \
-            dist/${{ matrix.bin_name }} dist/unify_zip.ini dist/README.md dist/LICENSE dist/fixture-output.sha256
+            dist/${{ matrix.bin_name }} dist/unify_zip.ini dist/README.md dist/GUIDE.md dist/LICENSE dist/fixture-output.sha256
           python3 - "unify_zip-${{ matrix.artifact }}.zip" > "unify_zip-${{ matrix.artifact }}.sha256" <<'PY'
           import hashlib, sys
           data = open(sys.argv[1], "rb").read()

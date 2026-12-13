@@ -234,7 +234,7 @@ pub fn sync_dir(dir: &Path) -> Result<()> {
     }
     #[cfg(windows)]
     {
-        let _ = dir; // No portable directory sync on Windows; see README.
+        let _ = dir; // No portable directory sync on Windows.
     }
     Ok(())
 }
