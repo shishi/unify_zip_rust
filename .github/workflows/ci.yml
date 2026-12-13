@@ -199,7 +199,7 @@ jobs:
           python3 - "unify_zip-${{ matrix.artifact }}.zip" > "unify_zip-${{ matrix.artifact }}.sha256" <<'PY'
           import hashlib, sys
           data = open(sys.argv[1], "rb").read()
-          print(f"{hashlib.sha256(data).hexdigest()}  {sys.argv[1]}")
+          sys.stdout.buffer.write(f"{hashlib.sha256(data).hexdigest()}  {sys.argv[1]}\n".encode())
           PY
           cat "unify_zip-${{ matrix.artifact }}.sha256"
 
@@ -322,7 +322,7 @@ jobs:
             exit 1
           fi
           for sum in "${sums[@]}"; do
-            (cd release-assets && sha256sum -c "$(basename "$sum")")
+            (cd release-assets && tr -d '\r' < "$(basename "$sum")" | sha256sum -c -)
           done
           echo "Verified tag core version $tag_core, ${#zips[@]} zip packages and ${#sums[@]} checksums."
       - name: Publish GitHub Release
