@@ -218,6 +218,27 @@ fn t01_zip_only_discovery_and_dedup() {
     assert_eq!(hash_file(&dir.path().join("c.rar")).unwrap(), rar_sha);
 }
 
+#[cfg(unix)]
+#[test]
+fn recursive_scan_finds_zip_beyond_open_file_limit() {
+    let dir = TempDir::new().unwrap();
+    let deep = dir.path().join("d/".repeat(80));
+    fs::create_dir_all(&deep).unwrap();
+    write_zip(
+        &deep.join("deep.zip"),
+        &[ZipItem::new("image.jpg", b"data")],
+    );
+
+    assert_cmd::Command::new("sh")
+        .args(["-c", r#"ulimit -Sn 64 && exec "$@""#, "scan"])
+        .arg(env!("CARGO_BIN_EXE_unify_zip"))
+        .arg("-n")
+        .arg(dir.path())
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("deep.zip"));
+}
+
 // ---------- T02 ----------
 #[test]
 fn t02_distribution_ini_matches_defaults() {

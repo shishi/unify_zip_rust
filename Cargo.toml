@@ -16,27 +16,27 @@ name = "unify_zip"
 path = "src/lib.rs"
 
 [dependencies]
-clap = { version = "4.4", features = ["derive"] }
+clap = { version = "4.6", features = ["derive"] }
 # Pure-Rust DEFLATE backend (flate2's zlib-rs): no C toolchain dependency,
 # deterministic output across the five distribution targets.
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-regex = "1.10"
-walkdir = "2.4"
-trash = "3.1"
+regex = "1.13"
+walkdir = "3.1"
+trash = "5.4"
 anyhow = "1.0"
 log = "0.4"
-env_logger = "0.10"
+env_logger = "0.11"
 filetime = "0.2"
-sha2 = "0.10"
+sha2 = "0.11"
 time = { version = "0.3", features = ["macros"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_System_Registry"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_System_Registry"] }
 
 [dev-dependencies]
-assert_cmd = "2.0"
-predicates = "3.0"
-tempfile = "3.8"
+assert_cmd = "2.2"
+predicates = "3.1"
+tempfile = "3.27"
 
 [profile.release]
 lto = true

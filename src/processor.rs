@@ -407,14 +407,14 @@ impl ArchiveProcessor {
     }
 
     fn discover(&self, dir: &Path) -> Result<(Vec<PathBuf>, Vec<String>)> {
-        let walker =
-            WalkDir::new(dir)
-                .follow_links(false)
-                .max_depth(if self.config.search_subfolders {
-                    usize::MAX
-                } else {
-                    1
-                });
+        let walker = WalkDir::new(dir)
+            .follow_links(false)
+            .max_open(10)
+            .max_depth(if self.config.search_subfolders {
+                usize::MAX
+            } else {
+                1
+            });
         let mut found = Vec::new();
         let mut errors: Vec<String> = Vec::new();
         for entry in walker {
