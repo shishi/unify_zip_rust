@@ -165,12 +165,35 @@ UnifyZip skips the prompt when standard input is not a terminal, when
 
 ## Builds and packages
 
+### Install or develop with Nix
+
+The flake supports x86-64 and ARM64 Linux and macOS on Apple silicon.
+Enable `nix-command` and `flakes` in Nix. The commands below use Nix 2.30
+or later.
+
+From the repository root, install UnifyZip in your profile and check the
+installed version:
+
+```bash
+nix profile add .
+unify_zip --version
+```
+
+To try UnifyZip without installing it, run `nix run . -- --help`.
+For development, run `nix develop` from the repository root. The shell
+provides the same Rust toolchain as the package, including rustfmt and
+Clippy.
+
+### Build with Cargo
+
 Use the Rust toolchain in `rust-toolchain.toml`.
 
 ```bash
 cargo test --locked
 cargo build --release --locked
 ```
+
+### CI packages
 
 CI builds and tests `windows-x86_64-gnu`, `windows-aarch64-gnullvm`,
 `linux-x86_64-gnu`, `linux-aarch64-gnu`, and `macos-aarch64`. Linux builds
