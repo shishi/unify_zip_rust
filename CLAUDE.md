@@ -18,7 +18,8 @@ The entry test over 4 GiB runs separately with
 `cargo test --locked t19_large_entry_over_4gib -- --ignored`.
 The [CI workflow](.github/workflows/ci.yml) also runs `cargo audit` and
 compares fixture hashes across native builds. Use its target triples
-and linker settings for platform-specific checks.
+and linker settings for platform-specific checks. Tag pushes publish
+the GitHub Release after `verify-fixture`.
 
 ## Invariants
 

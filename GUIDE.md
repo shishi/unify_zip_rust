@@ -206,3 +206,14 @@ produce different ZIP bytes.
 Each `unify_zip-<target>.zip` contains the executable, `unify_zip.ini`,
 `README.md`, `GUIDE.md`, `LICENSE`, and `fixture-output.sha256`. The separate
 `unify_zip-<target>.sha256` file covers the package itself.
+
+To publish a release, set the package version in `Cargo.toml`, run
+`cargo update -w` so `Cargo.lock` records the same version, and commit
+both files. Then tag `v<version>` and push the tag. The leading `X.Y.Z`
+in the tag must match the version in `Cargo.toml`; a `-` anywhere in
+the tag name, such as the `-beta.1` suffix, marks the release as a
+prerelease. The workflow then builds, tests, and fixture-verifies all
+five targets and publishes a GitHub Release containing the five
+`unify_zip-<target>.zip` files and their `.sha256` files. Normal branch
+pushes, pull requests, and manually started workflow runs do not
+publish; they only keep the usual workflow artifacts.
