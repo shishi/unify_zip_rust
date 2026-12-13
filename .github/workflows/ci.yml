@@ -4,11 +4,274 @@ on:
   push:
     branches: [master]
   pull_request:
+  workflow_dispatch:
+
+env:
+  RUST_TOOLCHAIN: "1.98.0"
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  checks:
+    name: fmt/clippy/audit (Linux x64)
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --all-features
+      - name: Install Rust (pinned)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - name: Diagnostics
+        run: |
+          rustc -vV
+          cargo -V
+          uname -m
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Dependency vulnerability audit
+        uses: taiki-e/install-action@cargo-audit
+      - name: Run cargo audit
+        run: cargo audit
+
+  build:
+    name: ${{ matrix.artifact }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - artifact: windows-x86_64-gnu
+            runner: windows-2025
+            target: x86_64-pc-windows-gnu
+            bin_name: unify_zip.exe
+            kind: pe-x86_64
+            linker_setup: mingw
+          - artifact: windows-aarch64-gnullvm
+            runner: windows-11-arm
+            target: aarch64-pc-windows-gnullvm
+            bin_name: unify_zip.exe
+            kind: pe-aarch64
+            linker_setup: rust-lld
+          - artifact: linux-x86_64-gnu
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bin_name: unify_zip
+            kind: elf-x86_64
+            linker_setup: gcc
+          - artifact: linux-aarch64-gnu
+            runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            bin_name: unify_zip
+            kind: elf-aarch64
+            linker_setup: gcc
+          - artifact: macos-aarch64
+            runner: macos-15
+            target: aarch64-apple-darwin
+            bin_name: unify_zip
+            kind: macho-aarch64
+            linker_setup: clang
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (pinned) and target
+        if: matrix.linker_setup != 'rust-lld'
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: ${{ matrix.target }}
+
+      - name: Install Rust gnullvm host toolchain (Windows ARM64)
+        if: matrix.linker_setup == 'rust-lld'
+        shell: pwsh
+        run: |
+          rustup toolchain install "${{ env.RUST_TOOLCHAIN }}-aarch64-pc-windows-gnullvm" --profile minimal --component rust-mingw --target aarch64-pc-windows-gnullvm
+        # The pure-Rust gnullvm route requires a gnullvm *host* toolchain
+        # with the rust-mingw component (official platform-support doc).
+
+      - name: Set up MinGW-w64 GCC (Windows x64 GNU)
+        id: msys2
+        if: matrix.linker_setup == 'mingw'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: >-
+            mingw-w64-x86_64-gcc
+      - name: Put MinGW-w64 GCC on PATH for later steps
+        if: matrix.linker_setup == 'mingw'
+        shell: pwsh
+        run: |
+          $mingwBin = Join-Path "${{ steps.msys2.outputs.msys2-location }}" "mingw64\bin"
+          echo $mingwBin >> $env:GITHUB_PATH
+          & (Join-Path $mingwBin "gcc.exe") --version
+      - name: Select gnullvm host toolchain
+        if: matrix.linker_setup == 'rust-lld'
+        shell: bash
+        run: |
+          echo "RUSTUP_TOOLCHAIN=${{ env.RUST_TOOLCHAIN }}-aarch64-pc-windows-gnullvm" >> "$GITHUB_ENV"
+          rustc -vV
+      - name: Configure linkers
+        shell: bash
+        run: |
+          case "${{ matrix.linker_setup }}" in
+            mingw)
+              echo "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc" >> "$GITHUB_ENV"
+              echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"
+              ;;
+            rust-lld)
+              echo "CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER=rust-lld" >> "$GITHUB_ENV"
+              ;;
+          esac
+
+      - name: Diagnostics (toolchain, target, linker, runner CPU)
+        shell: bash
+        run: |
+          rustc -vV
+          rustup target list --installed
+          uname -m || true
+          case "${{ matrix.linker_setup }}" in
+            mingw) gcc --version; x86_64-w64-mingw32-gcc --version ;;
+            gcc) gcc --version ;;
+            clang) clang --version; xcodebuild -version || true ;;
+            rust-lld)
+              LLD="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/rust-lld"
+              echo "rust-lld at $LLD"
+              "$LLD" -flavor gnu --version
+              ;;
+          esac
+
+      - name: Test (native runner)
+        run: cargo test --locked --target ${{ matrix.target }}
+
+      - name: Build release
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Verify binary format and architecture
+        shell: bash
+        run: |
+          python3 .github/scripts/package.py verify \
+            "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" \
+            "${{ matrix.kind }}"
+
+      - name: Smoke test and common-fixture determinism (Stored + Deflate -1/1/9)
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/release/${{ matrix.bin_name }}"
+          "./$BIN" --version
+          WORK="$(mktemp -d)"
+          mkdir -p converted
+          : > fixture-hashes.txt
+          for level in 0 -1 1 9; do
+            python3 .github/scripts/make_fixture.py "$WORK/fixture.zip"
+            cat > "$WORK/smoke.ini" <<EOF
+          UsesRecycleBin=0
+          ExitsImmediately=1
+          RemovesRedundantFolder=0
+          CompressLevel=$level
+          FolderTimeMode=2
+          EOF
+            "./$BIN" --config "$WORK/smoke.ini" "$WORK/fixture.zip"
+            cp "$WORK/fixture.zip" "converted/fixture-level-${level}.zip"
+            h="$(python3 -c "import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "$WORK/fixture.zip")"
+            echo "level=$level sha256=$h" | tee -a fixture-hashes.txt
+          done
+          cp fixture-hashes.txt fixture-output.sha256
+
+      - name: Package artifact zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/release/${{ matrix.bin_name }}"
+          mkdir -p dist
+          cp "$BIN" dist/${{ matrix.bin_name }}
+          cp unify_zip.ini dist/
+          cp README.md dist/
+          cp LICENSE dist/
+          cp fixture-output.sha256 dist/
+          python3 .github/scripts/package.py pack "$BIN" "${{ matrix.artifact }}" \
+            "unify_zip-${{ matrix.artifact }}.zip" \
+            dist/${{ matrix.bin_name }} dist/unify_zip.ini dist/README.md dist/LICENSE dist/fixture-output.sha256
+          python3 - "unify_zip-${{ matrix.artifact }}.zip" > "unify_zip-${{ matrix.artifact }}.sha256" <<'PY'
+          import hashlib, sys
+          data = open(sys.argv[1], "rb").read()
+          print(f"{hashlib.sha256(data).hexdigest()}  {sys.argv[1]}")
+          PY
+          cat "unify_zip-${{ matrix.artifact }}.sha256"
+
+      - name: Upload converted fixture ZIPs (for mismatch investigation)
+        uses: actions/upload-artifact@v4
+        with:
+          name: converted-fixtures-${{ matrix.artifact }}
+          path: converted/
+          if-no-files-found: error
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: unify_zip-${{ matrix.artifact }}
+          path: |
+            unify_zip-${{ matrix.artifact }}.zip
+            unify_zip-${{ matrix.artifact }}.sha256
+          if-no-files-found: error
+
+  verify-fixture:
+    name: Verify five fixture hashes and artifacts
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: unify_zip-*
+      - name: Check all five artifacts, per-level fixture hashes, and Unix exec bits
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, hashlib, os, re, subprocess, sys, zipfile
+
+          zips = sorted(glob.glob("unify_zip-*/unify_zip-*.zip"))
+          assert len(zips) == 5, f"expected 5 artifacts, found {len(zips)}: {zips}"
+          per_level = {}
+          for path in zips:
+              side = path[:-4] + ".sha256"
+              assert os.path.exists(side), f"missing checksum file for {path}"
+              expected = open(side).read().split()[0]
+              actual = hashlib.sha256(open(path, "rb").read()).hexdigest()
+              assert expected == actual, f"checksum mismatch for {path}"
+              with zipfile.ZipFile(path) as zf:
+                  hashes_text = zf.read("fixture-output.sha256").decode().strip()
+                  seen_levels = set()
+                  for line in hashes_text.splitlines():
+                      m = re.match(r"level=(-?\d+) sha256=([0-9a-f]{64})", line.strip())
+                      assert m, f"unparsable hash line {line!r} in {path}"
+                      assert m.group(1) not in seen_levels, f"duplicate level {m.group(1)} in {path}"
+                      seen_levels.add(m.group(1))
+                      per_level.setdefault(m.group(1), []).append(m.group(2))
+                  assert seen_levels == {"0", "-1", "1", "9"}, f"{path}: levels present {seen_levels}"
+                  # Unix artifacts must carry the executable bit in the zip.
+                  artifact = path.split("/")[0].removeprefix("unify_zip-")
+                  if artifact.startswith(("linux-", "macos-")):
+                      info = zf.getinfo("unify_zip")
+                      mode = (info.external_attr >> 16) & 0o777
+                      assert mode & 0o111, f"{path}: unify_zip mode {oct(mode)} lacks exec bit"
+                      if artifact == "linux-x86_64-gnu":
+                          # CPython's extract() does not restore Unix modes;
+                          # apply the ZIP-recorded mode, then execute.
+                          zf.extract("unify_zip", "/tmp/unpack-check")
+                          os.chmod("/tmp/unpack-check/unify_zip", mode | 0o111)
+                          out = subprocess.run(["/tmp/unpack-check/unify_zip", "--version"],
+                                               capture_output=True, text=True)
+                          assert out.returncode == 0 and "unify_zip" in out.stdout, out
+              print(f"OK {path}")
+          assert set(per_level) == {"0", "-1", "1", "9"}, f"levels covered: {sorted(per_level)}"
+          for level, hashes in sorted(per_level.items()):
+              assert len(hashes) == 5, f"level {level}: expected 5 values (one per artifact), got {len(hashes)}"
+              assert len(set(hashes)) == 1, f"level {level} hashes differ across targets: {hashes}"
+              print(f"level {level}: all five targets agree on {hashes[0]}")
+          print("All five artifacts, fixture hashes, and Unix exec bits verified.")
+          PY

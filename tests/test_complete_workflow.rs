@@ -1,6 +1,6 @@
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use unify_zip::config::Config;
 use unify_zip::processor::ArchiveProcessor;
@@ -9,7 +9,7 @@ use unify_zip::processor::ArchiveProcessor;
 fn create_test_zip_archive(zip_path: &Path) -> anyhow::Result<()> {
     let file = fs::File::create(zip_path)?;
     let mut zip = zip::ZipWriter::new(file);
-    let options = zip::write::FileOptions::default()
+    let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
 
     // Create a redundant directory structure: wrapper/content/actual_files
@@ -58,7 +58,7 @@ fn create_test_zip_archive(zip_path: &Path) -> anyhow::Result<()> {
 fn create_test_config(config_path: &Path) -> anyhow::Result<()> {
     let config_content = r#"[Setting]
 SearchSubfolders=1
-ExcludeFile=.*\.(tmp|bak|DS_Store)$|Thumbs\.db$
+ExcludeFile=.*\.(tmp|bak|DS_Store)$|.*Thumbs\.db$
 RemovesRedundantFolder=1
 UsesRecycleBin=0
 CompressLevel=9
@@ -73,7 +73,7 @@ fn zip_entry_names(zip_path: &Path) -> anyhow::Result<Vec<String>> {
     let mut archive = zip::ZipArchive::new(file)?;
     let mut names = Vec::new();
     for i in 0..archive.len() {
-        names.push(archive.by_index(i)?.name().to_string());
+        names.push(archive.by_index(i)?.name()?.into_owned());
     }
     Ok(names)
 }
@@ -82,7 +82,7 @@ fn zip_entry_names(zip_path: &Path) -> anyhow::Result<Vec<String>> {
 fn test_complete_archive_processing_workflow() -> anyhow::Result<()> {
     // Initialize logger for debugging
     env_logger::try_init().ok();
-    
+
     // Create temporary directory for testing
     let temp_dir = TempDir::new()?;
     let temp_path = temp_dir.path();
@@ -128,10 +128,10 @@ fn test_complete_archive_processing_workflow() -> anyhow::Result<()> {
 
     // Original archive should be moved to trash (so it shouldn't exist in original location)
     // Note: We can't easily test trash functionality in unit tests, so we'll check if processing succeeded
-    
+
     // Check if a new processed archive was created
     let _expected_output = output_dir.join("test_archive.zip");
-    
+
     // The processor might create a new file with a different name if the original still exists
     let output_files: Vec<PathBuf> = fs::read_dir(&output_dir)?
         .filter_map(|entry| entry.ok())
@@ -140,7 +140,10 @@ fn test_complete_archive_processing_workflow() -> anyhow::Result<()> {
         .collect();
 
     println!("ZIP files in output directory: {:?}", output_files);
-    assert!(!output_files.is_empty(), "No ZIP files found in output directory");
+    assert!(
+        !output_files.is_empty(),
+        "No ZIP files found in output directory"
+    );
 
     // Pick the first (or only) ZIP file for verification
     let processed_archive = &output_files[0];
@@ -151,7 +154,10 @@ fn test_complete_archive_processing_workflow() -> anyhow::Result<()> {
     // Verify the processed archive contents
     let processed_files = zip_entry_names(processed_archive)?;
 
-    println!("Processed archive contains {} entries", processed_files.len());
+    println!(
+        "Processed archive contains {} entries",
+        processed_files.len()
+    );
     println!("Files in processed archive:");
     for file in &processed_files {
         println!("  - {}", file);
@@ -163,21 +169,22 @@ fn test_complete_archive_processing_workflow() -> anyhow::Result<()> {
         .iter()
         .filter(|name| name.starts_with("wrapper/") || name.starts_with("content/"))
         .collect();
-    assert!(files_with_wrapper.is_empty(),
-        "Redundant 'wrapper/content/' prefix should be removed, but found: {:?}", files_with_wrapper);
+    assert!(
+        files_with_wrapper.is_empty(),
+        "Redundant 'wrapper/content/' prefix should be removed, but found: {:?}",
+        files_with_wrapper
+    );
 
     // Verify expected files are present (without redundant prefix)
-    let expected_files = [
-        "README.md",
-        "main.rs",
-        "docs/guide.md",
-        "src/lib.rs",
-    ];
+    let expected_files = ["README.md", "main.rs", "docs/guide.md", "src/lib.rs"];
 
     for expected_file in &expected_files {
-        assert!(processed_files.iter().any(|f| f == expected_file),
+        assert!(
+            processed_files.iter().any(|f| f == expected_file),
             "Expected file '{}' not found in processed archive. Files: {:?}",
-            expected_file, processed_files);
+            expected_file,
+            processed_files
+        );
     }
 
     // Verify filtered files are excluded
@@ -187,9 +194,12 @@ fn test_complete_archive_processing_workflow() -> anyhow::Result<()> {
             .iter()
             .filter(|name| name.contains(pattern))
             .collect();
-        assert!(excluded_files.is_empty(),
-            "Files with pattern '{}' should be excluded, but found: {:?}", 
-            pattern, excluded_files);
+        assert!(
+            excluded_files.is_empty(),
+            "Files with pattern '{}' should be excluded, but found: {:?}",
+            pattern,
+            excluded_files
+        );
     }
 
     println!("✓ All verification checks passed!");
@@ -211,7 +221,7 @@ fn test_archive_with_no_redundant_structure() -> anyhow::Result<()> {
     // Create ZIP with normal structure (no redundant nesting)
     let file = fs::File::create(&original_zip)?;
     let mut zip = zip::ZipWriter::new(file);
-    let options = zip::write::FileOptions::default();
+    let options = zip::write::SimpleFileOptions::default();
 
     zip.add_directory("src/", options)?;
     zip.add_directory("docs/", options)?;
@@ -256,7 +266,7 @@ fn test_archive_with_deep_redundant_nesting() -> anyhow::Result<()> {
     // Create ZIP with very deep redundant nesting
     let file = fs::File::create(&original_zip)?;
     let mut zip = zip::ZipWriter::new(file);
-    let options = zip::write::FileOptions::default();
+    let options = zip::write::SimpleFileOptions::default();
 
     // Create deep structure: level1/level2/level3/level4/actual_content/
     zip.add_directory("level1/", options)?;
@@ -265,10 +275,16 @@ fn test_archive_with_deep_redundant_nesting() -> anyhow::Result<()> {
     zip.add_directory("level1/level2/level3/level4/", options)?;
     zip.add_directory("level1/level2/level3/level4/actual_content/", options)?;
 
-    zip.start_file("level1/level2/level3/level4/actual_content/important.txt", options)?;
+    zip.start_file(
+        "level1/level2/level3/level4/actual_content/important.txt",
+        options,
+    )?;
     zip.write_all(b"Important content")?;
 
-    zip.start_file("level1/level2/level3/level4/actual_content/data.csv", options)?;
+    zip.start_file(
+        "level1/level2/level3/level4/actual_content/data.csv",
+        options,
+    )?;
     zip.write_all(b"col1,col2\nval1,val2")?;
 
     zip.finish()?;

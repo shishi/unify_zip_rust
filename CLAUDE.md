@@ -1,79 +1,72 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to AI assistants working in this repository.
 
 ## Overview
 
-UnifyZip is a Windows command-line archive utility written in C++ that processes ZIP, LZH, and RAR files. It can extract, compress, and manipulate archives while providing various filtering and transformation options. The original project is located in `original_project/UnifyZip/`.
+UnifyZip (Rust) is a ZIP-only archive normalization utility. It scans ZIP
+inputs, filters entries with anchored case-insensitive regexes, removes a
+redundant wrapper hierarchy, and atomically rewrites each archive with
+deterministic bytes. The full behavior contract is the formal refactor specification the
+implementation was built against (an external task attachment, not
+vendored in this repository); `README.md` is the user-facing summary.
 
-## Build System
+## Build and checks
 
-**Visual Studio Project:**
-- Solution file: `UnifyZip.sln` (Visual Studio 2013 format)
-- Project file: `UnifyZip.vcxproj`
-- Target platform: Win32
-- Configurations: Debug and Release
-- Output: `UnifyZip.exe` in Debug/ or Release/ folders
+The toolchain is pinned by `rust-toolchain.toml` (Rust 1.98.0).
 
-**Build Commands:**
 ```bash
-# Build with MSBuild (if on Windows with Visual Studio tools)
-msbuild UnifyZip.sln /p:Configuration=Release /p:Platform=Win32
-msbuild UnifyZip.sln /p:Configuration=Debug /p:Platform=Win32
+cargo test --locked
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo build --release --locked
 ```
 
-**Dependencies:**
-- Boost 1.55.0 (regex library)
-- zlib 1.2.8
-- Archive DLLs: 7-zip32.dll, UNLHA32.DLL, unrar32.dll, UNZIP32.DLL
+CI (`.github/workflows/ci.yml`) runs these on Linux x64 and builds/tests
+five native targets: `x86_64-pc-windows-gnu`, `aarch64-pc-windows-gnullvm`,
+`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, and
+`aarch64-apple-darwin`. Do not invent targets such as
+`aarch64-pc-windows-gnu`, which does not exist.
 
-## Architecture
+## Layout
 
-**Core Components:**
+- `src/config.rs` — the 18-key strict INI parser. Built-in defaults are
+  parsed from the shipped `unify_zip.ini` via `include_str!`, so the file
+  and the defaults are the same information source.
+- `src/zip_io.rs` — DOS timestamps (UTC convention via the `time` crate),
+  CP437 decoding, a streaming central-directory parser (`read_entries`:
+  sees duplicate names and encrypted flags that the `zip` crate's index
+  hides), streaming write/verify with CRC32 + SHA-256.
+- `src/normalize.rs` — pure conversion planning: name validation,
+  RemarkableFile protection, filtering, empty-folder handling, common
+  prefix stripping, time/attribute assignment, deterministic sorting,
+  collision checks.
+- `src/transaction.rs` — per-archive lock, exclusive temp files, journaled
+  commit/rollback, trash-or-delete disposal.
+- `src/processor.rs` — discovery, per-archive pipeline, progress, dry-run,
+  batch summary and exit-code accounting.
+- `src/main.rs` — clap CLI (`--config`, `--verbose`, `--dry-run`); version
+  from Cargo metadata.
 
-1. **ArchiveDll System** (`ArchiveDll.h/cpp`): 
-   - Abstraction layer for different archive format DLLs (7-zip, UNLHA, UNRAR, UNZIP)
-   - `ArchiveDllManager` manages multiple archive handlers
-   - Each DLL handles specific archive formats
+## Invariants to preserve
 
-2. **Zip Processing** (`Zip.h/cpp`):
-   - Native ZIP file reading/writing implementation
-   - `ZipReader` for reading ZIP archives with memory mapping
-   - `ZipWriter` for creating ZIP files
-   - Supports detailed ZIP metadata when `USE_ZIP_DETAIL_INFO` is defined
+- Only ZIP is opened, input or output. Embedded archives are plain files.
+- The original archive is disposed of only after the new ZIP is generated,
+  fully verified, and published; same-name replacement goes through a
+  journaled backup so the single good copy is never lost.
+- Excluded entries are never decompressed. Kept encrypted entries fail the
+  archive. Empty-after-filter archives are left untouched.
+- No whole-entry buffering: stream with fixed buffers and hash on the fly.
+- Identical inputs + settings + release build produce identical ZIP bytes
+  on every target (fixed creator system/flags/ZIP64/compression backend).
+- Tests use dedicated tempdirs and assert source hashes/mtimes after
+  failures; filesystem failure injection belongs at `transaction` boundary
+  tests, never behind CLI switches.
 
-3. **Configuration** (`Profile.h/cpp`):
-   - INI-based configuration system (`UnifyZip.ini`)
-   - Settings for compression levels, file filtering, batch operations
+## Configuration notes
 
-4. **String/Path Utilities** (`String.h/cpp`, `PathFunc.h/cpp`, `StrFunc.h/cpp`):
-   - Custom string handling classes and path manipulation functions
-   - Handles Japanese character encoding (Shift-JIS)
-
-5. **Command Line Processing** (`CommandLine.h/cpp`):
-   - Parses command-line arguments and file paths
-
-**Key Features:**
-- Batch decompression with redundant folder removal
-- Regular expression-based file filtering (include/exclude patterns)
-- File attribute and timestamp manipulation
-- Progress display and warning systems
-- Memory-mapped file access for performance
-
-## Configuration Options (UnifyZip.ini)
-
-Key settings include:
-- `BatchDecompress`: Enable batch processing mode
-- `SearchSubfolders`: Process subdirectories
-- `RemovesRedundantFolder`: Remove unnecessary folder nesting
-- `CompressLevel`: Compression level (-1 to 9)
-- `AppendFile`/`ExcludeFile`: Regex patterns for file filtering
-- `FileTimeMode`/`FolderTimeMode`: Timestamp handling
-
-## Development Notes
-
-- Codebase uses Boost libraries extensively
-- Memory management uses Boost shared_ptr
-- String handling supports multi-byte character sets
-- Archive operations are abstracted through DLL interfaces
-- Heavy use of Windows APIs for file system operations
+- Deprecated keys (`PriorityClass`, `BatchDecompress`,
+  `RecyclesIndividualFiles`, `IgnoresEncryptedFiles`) are accepted, warned
+  about once, and ignored. They must not reappear as fields or options.
+- `unify_zip.ini` at the repository root is the distribution file; keep it
+  byte-identical to the attachment in the refactor spec.
