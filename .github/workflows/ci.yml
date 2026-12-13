@@ -3,6 +3,8 @@ name: CI
 on:
   push:
     branches: [master]
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
   pull_request:
   workflow_dispatch:
 
@@ -275,3 +277,65 @@ jobs:
               print(f"level {level}: all five targets agree on {hashes[0]}")
           print("All five artifacts, fixture hashes, and Unix exec bits verified.")
           PY
+
+  publish:
+    name: Publish GitHub Release (tag only)
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: verify-fixture
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: unify_zip-*
+          merge-multiple: true
+          path: release-assets
+      - name: Verify tag version and release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_version="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)"
+          if [ -z "$cargo_version" ]; then
+            echo "Could not extract package version from Cargo.toml" >&2
+            exit 1
+          fi
+          tag_name="${{ github.ref_name }}"
+          if [[ "$tag_name" =~ ^v([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+            tag_core="${BASH_REMATCH[1]}"
+          else
+            echo "Tag '$tag_name' does not start with a vX.Y.Z version" >&2
+            exit 1
+          fi
+          if [ "$tag_core" != "$cargo_version" ]; then
+            echo "Tag core version '$tag_core' does not match Cargo.toml package version '$cargo_version'" >&2
+            exit 1
+          fi
+          shopt -s nullglob
+          zips=(release-assets/unify_zip-*.zip)
+          sums=(release-assets/unify_zip-*.sha256)
+          if [ "${#zips[@]}" -ne 5 ] || [ "${#sums[@]}" -ne 5 ]; then
+            echo "Expected exactly 5 .zip and 5 .sha256 files in release-assets, found ${#zips[@]} .zip and ${#sums[@]} .sha256:" >&2
+            printf '  %s\n' "${zips[@]}" "${sums[@]}" >&2
+            exit 1
+          fi
+          for sum in "${sums[@]}"; do
+            (cd release-assets && sha256sum -c "$(basename "$sum")")
+          done
+          echo "Verified tag core version $tag_core, ${#zips[@]} zip packages and ${#sums[@]} checksums."
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-assets/unify_zip-*.zip
+            release-assets/unify_zip-*.sha256
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          append_body: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          body: |
+            Download the package for your platform.
+            Each `.zip` has a sibling `.sha256` file (`<hex>  <name>`) to verify with `sha256sum`.
+            All five packages were built and fixture-verified by this workflow run.

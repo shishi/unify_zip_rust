@@ -165,12 +165,35 @@ UnifyZip skips the prompt when standard input is not a terminal, when
 
 ## Builds and packages
 
+### Install or develop with Nix
+
+The flake supports x86-64 and ARM64 Linux and macOS on Apple silicon.
+Enable `nix-command` and `flakes` in Nix. The commands below use Nix 2.30
+or later.
+
+From the repository root, install UnifyZip in your profile and check the
+installed version:
+
+```bash
+nix profile add .
+unify_zip --version
+```
+
+To try UnifyZip without installing it, run `nix run . -- --help`.
+For development, run `nix develop` from the repository root. The shell
+provides the same Rust toolchain as the package, including rustfmt and
+Clippy.
+
+### Build with Cargo
+
 Use the Rust toolchain in `rust-toolchain.toml`.
 
 ```bash
 cargo test --locked
 cargo build --release --locked
 ```
+
+### CI packages
 
 CI builds and tests `windows-x86_64-gnu`, `windows-aarch64-gnullvm`,
 `linux-x86_64-gnu`, `linux-aarch64-gnu`, and `macos-aarch64`. Linux builds
@@ -183,3 +206,14 @@ produce different ZIP bytes.
 Each `unify_zip-<target>.zip` contains the executable, `unify_zip.ini`,
 `README.md`, `GUIDE.md`, `LICENSE`, and `fixture-output.sha256`. The separate
 `unify_zip-<target>.sha256` file covers the package itself.
+
+To publish a release, set the package version in `Cargo.toml`, run
+`cargo update -w` so `Cargo.lock` records the same version, and commit
+both files. Then tag `v<version>` and push the tag. The leading `X.Y.Z`
+in the tag must match the version in `Cargo.toml`; a `-` anywhere in
+the tag name, such as the `-beta.1` suffix, marks the release as a
+prerelease. The workflow then builds, tests, and fixture-verifies all
+five targets and publishes a GitHub Release containing the five
+`unify_zip-<target>.zip` files and their `.sha256` files. Normal branch
+pushes, pull requests, and manually started workflow runs do not
+publish; they only keep the usual workflow artifacts.
