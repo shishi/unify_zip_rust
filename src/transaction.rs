@@ -1518,11 +1518,10 @@ fn complete_journal_tmp(path: &Path) -> bool {
     if !text.ends_with('\n') || text.lines().count() != keys.len() {
         return false;
     }
-    if !text
-        .lines()
-        .zip(keys)
-        .all(|(line, key)| line.strip_prefix(key).is_some_and(|rest| rest.starts_with('=')))
-    {
+    if !text.lines().zip(keys).all(|(line, key)| {
+        line.strip_prefix(key)
+            .is_some_and(|rest| rest.starts_with('='))
+    }) {
         return false;
     }
     Journal::read(path).is_ok()
