@@ -1495,8 +1495,39 @@ pub fn recover(source: &Path, uses_recycle_bin: bool) -> Result<Recovery> {
     }
 }
 
-/// If a crash interrupted a journal install, the synced tmp sibling may be
-/// the newest complete journal. Adopt it (single candidate, same lock held).
+/// A tmp sibling is complete only if every field written by Journal::write is
+/// present, including the final newline. Journal::read accepts older journals
+/// with missing optional fields, so it alone cannot detect a truncated write.
+fn complete_journal_tmp(path: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let keys = [
+        "state",
+        "source",
+        "temp",
+        "output",
+        "backup",
+        "source_sha256",
+        "output_sha256",
+        "zip_unix_time",
+        "output_dev",
+        "output_ino",
+        "output_id_hi",
+    ];
+    if !text.ends_with('\n') || text.lines().count() != keys.len() {
+        return false;
+    }
+    if !text.lines().zip(keys).all(|(line, key)| {
+        line.strip_prefix(key)
+            .is_some_and(|rest| rest.starts_with('='))
+    }) {
+        return false;
+    }
+    Journal::read(path).is_ok()
+}
+
+/// Adopt a complete tmp sibling from an interrupted install (same lock held).
 fn adopt_orphan_journal(source: &Path, journal_path: &Path) {
     let dir = dir_of(source);
     let source_name = source
@@ -1517,7 +1548,11 @@ fn adopt_orphan_journal(source: &Path, journal_path: &Path) {
         .collect();
     candidates.sort();
     if candidates.len() == 1 {
-        let _ = move_no_replace(&candidates[0], journal_path);
+        if complete_journal_tmp(&candidates[0]) {
+            let _ = move_no_replace(&candidates[0], journal_path);
+        } else {
+            let _ = std::fs::remove_file(&candidates[0]);
+        }
     }
 }
 
@@ -1670,6 +1705,43 @@ mod tests {
         std::fs::write(path.join(""), "").ok();
         std::fs::write(&path, text).unwrap();
         let _ = dir;
+    }
+
+    #[test]
+    fn recovery_discards_truncated_orphan_and_adopts_complete_prepared_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = setup(dir.path(), "book.zip", b"original-bytes");
+        let temp = setup(dir.path(), ".unify_zip-x.tmp", b"partial");
+        let j = Journal {
+            state: "Prepared".into(),
+            source: src.clone(),
+            temp: Some(temp.clone()),
+            output: Some(src.clone()),
+            backup: None,
+            source_sha256: hash_file(&src).unwrap(),
+            output_sha256: "0".repeat(64),
+            zip_unix_time: 0,
+            output_dev: 0,
+            output_ino: 0,
+            output_id_hi: 0,
+        };
+        j.write().unwrap();
+        let journal_path = journal_path_for(&src);
+        let bytes = std::fs::read(&journal_path).unwrap();
+        std::fs::remove_file(&journal_path).unwrap();
+        let orphan = dir.path().join("book.zip.unify_zip.journal.tmp-abcd");
+        for end in 0..bytes.len() {
+            std::fs::write(&orphan, &bytes[..end]).unwrap();
+            assert_eq!(recover(&src, false).unwrap(), Recovery::None);
+            assert!(!orphan.exists(), "truncated at {end}");
+            assert_eq!(std::fs::read(&src).unwrap(), b"original-bytes");
+            assert!(temp.exists());
+        }
+        std::fs::write(&orphan, &bytes).unwrap();
+        assert_eq!(recover(&src, false).unwrap(), Recovery::Restored);
+        assert_eq!(std::fs::read(&src).unwrap(), b"original-bytes");
+        assert!(!temp.exists());
+        assert!(!orphan.exists());
     }
 
     #[test]
